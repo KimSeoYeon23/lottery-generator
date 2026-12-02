@@ -23,7 +23,9 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests pycryptodome
+        run: |
+          set -o pipefail
+          pip install requests pycryptodome 2>&1 | tee -a /tmp/lotto.log
 
       - name: Buy lottery tickets
         env:
@@ -31,4 +33,51 @@ jobs:
           LOTTERY_PASSWORD: ${{ secrets.LOTTERY_PASSWORD }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TICKET_COUNT: ${{ github.event.inputs.ticket_count || '5' }}
-        run: python backend/buy_lotto.py
+        run: |
+          set -o pipefail
+          python backend/buy_lotto.py 2>&1 | tee -a /tmp/lotto.log
+
+      - name: Notify error to Discord
+        if: failure()
+        env:
+          DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
+          CATEGORY: lotto
+          WORKFLOW_NAME: ${{ github.workflow }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          from pathlib import Path
+
+          url = os.environ.get("DISCORD_ERROR_WEBHOOK_URL", "").strip()
+          if not url:
+              raise SystemExit(0)
+
+          log_path = Path("/tmp/lotto.log")
+          tail = ""
+          if log_path.exists():
+              lines = log_path.read_text(errors="replace").splitlines()[-40:]
+              tail = "\n".join(lines).replace("```", "'''")
+
+          header = (
+              f"🚨 **[{os.environ['CATEGORY']}] 워크플로우 실행 실패**\n"
+              f"작업: {os.environ['WORKFLOW_NAME']} | 이벤트: `{os.environ['EVENT_NAME']}`\n"
+              f"실행 로그: {os.environ['RUN_URL']}"
+          )
+          if tail:
+              budget = max(100, 1950 - len(header) - 10)
+              if len(tail) > budget:
+                  tail = "…\n" + tail[-(budget - 2):]
+              content = f"{header}\n```\n{tail}\n```"
+          else:
+              content = header
+
+          body = json.dumps({"content": content[:1950], "flags": 4, "allowed_mentions": {"parse": []}}).encode()
+          req = urllib.request.Request(
+              url,
+              data=body,
+              headers={"User-Agent": "DiscordBot (error-notifier, 1.0)", "Content-Type": "application/json"},
+          )
+          urllib.request.urlopen(req, timeout=20).read()
+          PY
