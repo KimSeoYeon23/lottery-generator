@@ -70,20 +70,6 @@ const BuyTab = ({ selected, pensionSelected, onRemove, onPensionClear, onSyncLot
     });
   };
 
-  const handleSaveCreds = async () => {
-    if (!username || !password) return;
-    const res = await fetch('/api/save-credentials', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    });
-    const data = await res.json();
-    setBalanceResult(data.ok
-      ? { type: 'success', message: '계정 저장 완료' }
-      : { type: 'error', message: data.error }
-    );
-  };
-
   const handleBalance = async () => {
     setLoading('balance');
     try {
@@ -177,10 +163,11 @@ const BuyTab = ({ selected, pensionSelected, onRemove, onPensionClear, onSyncLot
         <SectionTitle><span aria-hidden="true">🔐</span> 동행복권 계정</SectionTitle>
         <input className={inputCls} type="text" placeholder="아이디" aria-label="동행복권 아이디" value={username} onChange={(e) => setUsername(e.target.value)} />
         <input className={inputCls} type="password" placeholder="비밀번호" aria-label="동행복권 비밀번호" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <p className="text-[11px] text-muted mb-2 leading-4">
+          계정 정보는 서버에 저장되지 않으며, 조회·구매 요청 시에만 사용됩니다.
+        </p>
         <div className="flex gap-2 mt-1">
-          <button className="flex-1 py-2.5 text-[13px] font-medium bg-surface2 text-dim border border-night rounded-[10px] cursor-pointer hover:bg-surface3 hover:text-body transition-all"
-            onClick={handleSaveCreds}>계정 저장</button>
-          <button className={`flex-1 py-2.5 text-[13px] font-medium bg-surface2 text-dim border border-night rounded-[10px] cursor-pointer hover:bg-surface3 hover:text-body transition-all disabled:opacity-40${loading === 'balance' ? ' loading' : ''}`}
+          <button className={`w-full py-2.5 text-[13px] font-medium bg-surface2 text-dim border border-night rounded-[10px] cursor-pointer hover:bg-surface3 hover:text-body transition-all disabled:opacity-40${loading === 'balance' ? ' loading' : ''}`}
             onClick={handleBalance} disabled={loading === 'balance'}>잔액 조회</button>
         </div>
 
