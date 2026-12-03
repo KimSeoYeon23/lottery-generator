@@ -11,23 +11,104 @@ on:
         description: '구매 장수 (1~5)'
         default: '5'
         required: false
+      force:
+        description: '오늘 이미 성공 기록이 있어도 강제 실행'
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: buy-lotto
+  cancel-in-progress: false
 
 jobs:
   buy:
     runs-on: ubuntu-latest
     steps:
+      - name: Check if already purchased today
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          FORCE: ${{ inputs.force || 'false' }}
+        run: |
+          set -o pipefail
+          python3 - <<'PY' 2>&1 | tee -a /tmp/lotto.log
+          import json, os, urllib.request
+          from datetime import datetime, timedelta, timezone
+
+          out_path = os.environ["GITHUB_OUTPUT"]
+          if os.environ.get("FORCE", "false").lower() == "true":
+              print("force=true — 중복 실행 체크를 건너뜁니다.")
+              with open(out_path, "a") as f:
+                  f.write("skip=false\n")
+              raise SystemExit(0)
+
+          kst = timezone(timedelta(hours=9))
+          now_kst = datetime.now(kst)
+          start_of_day_utc = now_kst.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+
+          repo = os.environ["REPO"]
+          current_run_id = str(os.environ["CURRENT_RUN_ID"])
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/actions/workflows/buy-lotto.yml/runs?per_page=20",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "User-Agent": "buy-lotto-guard/1.0",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              },
+          )
+          with urllib.request.urlopen(req, timeout=20) as resp:
+              runs = json.loads(resp.read().decode()).get("workflow_runs", [])
+
+          matched = None
+          for run in runs:
+              if str(run.get("id")) == current_run_id:
+                  continue
+              if run.get("conclusion") != "success":
+                  continue
+              ts = run.get("updated_at") or run.get("created_at")
+              if not ts:
+                  continue
+              run_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+              if run_dt >= start_of_day_utc:
+                  matched = run
+                  break
+
+          with open(out_path, "a") as f:
+              if matched:
+                  print(
+                      f"오늘({now_kst.strftime('%Y-%m-%d')} KST) 이미 성공한 실행"
+                      f"(#{matched['id']}, event={matched.get('event')}, updated_at={matched.get('updated_at')})이 있어 구매를 건너뜁니다."
+                  )
+                  f.write("skip=true\n")
+              else:
+                  print(f"오늘({now_kst.strftime('%Y-%m-%d')} KST) 성공한 실행 기록 없음 — 구매를 진행합니다.")
+                  f.write("skip=false\n")
+          PY
+
       - uses: actions/checkout@v4
+        if: steps.guard.outputs.skip != 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.guard.outputs.skip != 'true'
         with:
           python-version: '3.11'
 
       - name: Install dependencies
+        if: steps.guard.outputs.skip != 'true'
         run: |
           set -o pipefail
           pip install requests pycryptodome 2>&1 | tee -a /tmp/lotto.log
 
       - name: Buy lottery tickets
+        if: steps.guard.outputs.skip != 'true'
         env:
           LOTTERY_USERNAME: ${{ secrets.LOTTERY_USERNAME }}
           LOTTERY_PASSWORD: ${{ secrets.LOTTERY_PASSWORD }}
