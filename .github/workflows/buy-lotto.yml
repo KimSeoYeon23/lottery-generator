@@ -8,7 +8,7 @@ on:
         default: '5'
         required: false
       force:
-        description: '오늘 이미 성공 기록이 있어도 강제 실행'
+        description: '이번 회차를 이미 샀어도 강제 실행'
         type: boolean
         default: false
         required: false
@@ -25,7 +25,7 @@ jobs:
   buy:
     runs-on: ubuntu-latest
     steps:
-      - name: Check if already purchased today
+      - name: Check if already purchased this round
         id: guard
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,47 +47,70 @@ jobs:
 
           kst = timezone(timedelta(hours=9))
           now_kst = datetime.now(kst)
-          start_of_day_utc = now_kst.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+          # 로또 회차는 일~토 단위이므로 이번 주 일요일 0시(KST) 이후 실행만 본다.
+          week_start = (now_kst - timedelta(days=(now_kst.weekday() + 1) % 7)).replace(
+              hour=0, minute=0, second=0, microsecond=0
+          )
 
           repo = os.environ["REPO"]
           current_run_id = str(os.environ["CURRENT_RUN_ID"])
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/actions/workflows/buy-lotto.yml/runs?per_page=20",
-              headers={
-                  "Accept": "application/vnd.github+json",
-                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-                  "User-Agent": "buy-lotto-guard/1.0",
-                  "X-GitHub-Api-Version": "2022-11-28",
-              },
-          )
-          with urllib.request.urlopen(req, timeout=20) as resp:
-              runs = json.loads(resp.read().decode()).get("workflow_runs", [])
 
-          matched = None
-          for run in runs:
-              if str(run.get("id")) == current_run_id:
-                  continue
-              if run.get("conclusion") != "success":
-                  continue
+          def api(path):
+              req = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/actions{path}",
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                      "User-Agent": "buy-lotto-guard/1.0",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode())
+
+          def lotto_bought(run):
+              # filter=all: 같은 실행을 GitHub에서 "Re-run"한 경우 이전 시도까지 본다.
+              jobs = api(f"/runs/{run['id']}/jobs?filter=all").get("jobs", [])
+              return any(
+                  step.get("name") == "Lotto purchased" and step.get("conclusion") == "success"
+                  for job in jobs
+                  for step in job.get("steps", [])
+              )
+
+          runs = []
+          for run in api("/workflows/buy-lotto.yml/runs?per_page=20").get("workflow_runs", []):
               ts = run.get("updated_at") or run.get("created_at")
-              if not ts:
-                  continue
-              run_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-              if run_dt >= start_of_day_utc:
-                  matched = run
-                  break
+              if ts and datetime.fromisoformat(ts.replace("Z", "+00:00")) >= week_start:
+                  runs.append(run)
+
+          matched = next(
+              (r for r in runs if str(r.get("id")) != current_run_id and r.get("conclusion") == "success"),
+              None,
+          )
+          # 로또는 샀는데 연금복권에서 실패한 실행이 있으면 연금복권만 산다.
+          skip_lotto = not matched and any(lotto_bought(r) for r in runs)
 
           with open(out_path, "a") as f:
               if matched:
                   print(
-                      f"오늘({now_kst.strftime('%Y-%m-%d')} KST) 이미 성공한 실행"
+                      f"이번 회차({week_start.strftime('%Y-%m-%d')} 이후) 이미 성공한 실행"
                       f"(#{matched['id']}, event={matched.get('event')}, updated_at={matched.get('updated_at')})이 있어 구매를 건너뜁니다."
                   )
                   f.write("skip=true\n")
               else:
-                  print(f"오늘({now_kst.strftime('%Y-%m-%d')} KST) 성공한 실행 기록 없음 — 구매를 진행합니다.")
+                  print(f"이번 회차({week_start.strftime('%Y-%m-%d')} 이후) 성공한 실행 기록 없음 — 구매를 진행합니다. (로또 건너뜀: {skip_lotto})")
                   f.write("skip=false\n")
+                  f.write(f"skip_lotto={str(skip_lotto).lower()}\n")
           PY
+
+      - name: Notify already purchased
+        if: steps.guard.outputs.skip == 'true'
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          curl -sS --fail --max-time 10 -H 'Content-Type: application/json' \
+            -d '{"content":"ℹ️ 이번 회차는 이미 구매했습니다. 다시 구매하지 않았어요."}' \
+            "$DISCORD_WEBHOOK_URL" || true
 
       - uses: actions/checkout@v4
         if: steps.guard.outputs.skip != 'true'
@@ -104,18 +127,26 @@ jobs:
           pip install requests pycryptodome 2>&1 | tee -a /tmp/lotto.log
 
       - name: Buy lottery tickets
+        id: buy
         if: steps.guard.outputs.skip != 'true'
         env:
           LOTTERY_USERNAME: ${{ secrets.LOTTERY_USERNAME }}
           LOTTERY_PASSWORD: ${{ secrets.LOTTERY_PASSWORD }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           TICKET_COUNT: ${{ github.event.inputs.ticket_count || '5' }}
+          SKIP_LOTTO: ${{ steps.guard.outputs.skip_lotto }}
         run: |
           set -o pipefail
           python backend/buy_lotto.py 2>&1 | tee -a /tmp/lotto.log
 
+      # 이름을 바꾸지 말 것: 재시도할 때 guard가 이 단계의 성공 여부로 로또 중복 구매를 막는다.
+      - name: Lotto purchased
+        if: always() && steps.buy.outputs.lotto_bought == 'true'
+        run: echo "로또 구매 완료"
+
+      # 잔액 부족은 buy_lotto.py가 이미 알리므로 제외한다.
       - name: Notify error to Discord
-        if: failure()
+        if: failure() && steps.buy.outputs.balance_short != 'true'
         env:
           DISCORD_ERROR_WEBHOOK_URL: ${{ secrets.DISCORD_ERROR_WEBHOOK_URL }}
           CATEGORY: lotto
