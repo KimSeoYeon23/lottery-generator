@@ -4,6 +4,9 @@
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-02",
   "compatibility_flags": ["nodejs_compat"],
+  // 2026-12-28 운영 중지. 다시 켜려면 아래 두 줄을 지우고 푸시한다.
+  "workers_dev": false,
+  "preview_urls": false,
   "assets": {
     "directory": "./frontend/dist",
     "binding": "ASSETS",
